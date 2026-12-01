@@ -14,6 +14,10 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const CHECKS = [
+  ['Parseur et cohérence de l’index', 'tools/test-bank-parser.mjs'],
+  ['Publication atomique', 'tools/test-bank-commit.mjs'],
+  ['Couverture pédagogique', 'tools/test-coverage.mjs'],
+  ['Sérialisation', 'tools/test-roundtrip.mjs'],
   ['Validation des données', 'tools/validate-questions.mjs'],
   ['Tests de fumée', 'tools/smoke-test.mjs'],
   ['Validateur de publication', 'tools/test-question-validator.mjs'],

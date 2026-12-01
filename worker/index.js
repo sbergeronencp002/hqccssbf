@@ -1,3 +1,5 @@
+import {parseBank} from './parse-bank.mjs';
+import {hqcCommitBank} from './bank-commit.mjs';
 // ─────────────────────────────────────────────────────────────────────────────
 // Cloudflare Worker — hqccssbf-admin
 //
@@ -102,7 +104,7 @@ function b64utf8(b64) {
 }
 
 const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': 'https://sbergeronencp002.github.io',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
@@ -231,149 +233,70 @@ async function doBackupAndPrune(token, content) {
 
 // ── Handler principal ─────────────────────────────────────────────────────────
 
+const _INDEX_FIELDS = ['id','niveau','oi','periode','points','soustag','aspects','enonce','updatedAt'];
+function generateIndexJs(questions) {
+  const slim = questions.map(q => {
+    const s = {};
+    _INDEX_FIELDS.forEach(k => { if(q[k] !== undefined) s[k] = q[k]; });
+    return s;
+  });
+  return 'const QUESTIONS = [\n' + slim.map(q => serializeValue(q,0)).join(',\n') + '\n]\n';
+}
+
+// Limite locale par instance ; une protection Cloudflare distribuée reste à configurer.
+const hits=new Map();
+function allowed(key) {
+ const now=Date.now(),windowMs=60000;
+ if(hits.size>2000) for(const [k,v] of hits)if(now-v.start>=windowMs)hits.delete(k);
+ if(hits.size>=2000&&!hits.has(key))return false;
+ let v=hits.get(key);if(!v||now-v.start>=windowMs)v={start:now,count:0};
+ if(v.count>=20)return false;v.count++;hits.set(key,v);return true;
+}
+async function readBounded(request,max) {
+ const reader=request.body?.getReader();if(!reader)throw new Error('JSON invalide');
+ let size=0;const chunks=[];
+ try {while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();const e=new Error('Payload trop volumineux');e.status=413;throw e;}chunks.push(value);}}
+ finally{reader.releaseLock();}
+ const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ return JSON.parse(new TextDecoder().decode(bytes));
+}
+function safeObject(value,depth=0) {
+ if(depth>40)return false;
+ if(value===null||typeof value!=='object')return true;
+ return Object.keys(value).every(k=>!['__proto__','prototype','constructor'].includes(k)&&safeObject(value[k],depth+1));
+}
 async function handlePublish(request, env, ctx) {
-  const MAX_BODY_BYTES = 100 * 1024;
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) return errResp('Payload trop volumineux', 413);
-  let body;
+  if(request.headers.get('origin') && request.headers.get('origin')!=='https://sbergeronencp002.github.io')return errResp('Origine non autorisée',403);
+  if(!allowed(request.headers.get('cf-connecting-ip')||'unknown'))return errResp('Trop de requêtes',429);
+  const MAX_BODY_BYTES=100*1024;
+  if(Number(request.headers.get('content-length'))>MAX_BODY_BYTES)return errResp('Payload trop volumineux',413);
+  let body;try{body=await readBounded(request,MAX_BODY_BYTES);}catch(e){return errResp(e.status===413?'Payload trop volumineux':'JSON invalide',e.status||400);}
+  if(!body||typeof body!=='object'||Array.isArray(body)||!safeObject(body))return errResp('JSON invalide');
+  const {secret,action,question,reglette,editingId,expectedQuestion}=body;
+  if(!secret||!timingSafeEqual(secret,env.WORKER_SECRET))return errResp('Non autorisé',401);
+  if(!['upsert','delete'].includes(action)||typeof question?.id!=='string'||!/^Q[1-9]\d*$/.test(question.id))return errResp('Action ou identifiant invalide');
+  if(editingId&&editingId!==question.id)return errResp('Identifiant modifié',409);
+  if(action==='upsert'){
+    if(!reglette||typeof reglette!=='object'||Array.isArray(reglette)||reglette.oi!==question.oi)return errResp('Réglette invalide');
+    const invalid=validateQuestionPayload(question);if(invalid)return errResp(invalid);
+    if(!question.enonce.trim()||!Number.isInteger(question.points)||question.points<1||question.points>3)return errResp('Énoncé ou points invalides');
+  }
+  const token=env.GITHUB_PAT;
   try {
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) return errResp('Payload trop volumineux', 413);
-    body = JSON.parse(raw);
-  } catch { return errResp('JSON invalide'); }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return errResp('JSON invalide');
-
-  const { secret, action, question, reglette, editingId } = body;
-
-  if (!secret || !timingSafeEqual(secret, env.WORKER_SECRET)) return errResp('Non autorisé', 401);
-  if (!action || !['upsert', 'delete'].includes(action)) return errResp('action invalide');
-  if (typeof question?.id !== 'string' || !/^Q\d+$/.test(question.id)) {
-    return errResp('question.id invalide (attendu "Q" suivi de chiffres)');
-  }
-  // Le client verrouille #q-id dès que editingId est posé (admin.html/setEditingId) — les
-  // deux ne devraient donc jamais diverger. Un écart signale un client obsolète (bug déjà vu :
-  // remplace silencieusement la question à editingId par le contenu d'une autre) — refuser.
-  if (action === 'upsert' && editingId && editingId !== question.id) {
-    return errResp(`editingId (${editingId}) ne correspond pas à question.id (${question.id}) — publication refusée`, 409);
-  }
-  if (action === 'upsert') {
-    if (reglette != null && (typeof reglette !== 'object' || Array.isArray(reglette))) return errResp('Réglette invalide');
-    const payloadErr = validateQuestionPayload(question);
-    if (payloadErr) return errResp(payloadErr);
-  }
-
-  const token = env.GITHUB_PAT;
-
-  // 1. Récupérer l'état actuel (lecture stabilisée — voir fetchQuestionsRawStable)
-  let sha, content, QUESTIONS, REGLETTES, IMAGE_DB;
-  try {
-    ({ sha, content } = await fetchQuestionsRawStable(token));
-    const fn = new Function(content + '\nreturn { QUESTIONS, REGLETTES, IMAGE_DB };');
-    ({ QUESTIONS, REGLETTES, IMAGE_DB } = fn());
-  } catch (e) {
-    return errResp('Lecture GitHub échouée : ' + e.message, 502);
-  }
-
-  // 2. Backup fire-and-forget (contenu avant mutation)
-  ctx.waitUntil(doBackupAndPrune(token, content));
-
-  // 3. Appliquer la mutation
-  if (action === 'delete') {
-    const idx = QUESTIONS.findIndex(q => q.id === question.id);
-    if (idx !== -1) QUESTIONS.splice(idx, 1);
-    delete REGLETTES[question.id];
-  } else {
-    // upsert
-    if (editingId) {
-      const idx = QUESTIONS.findIndex(q => q.id === editingId);
-      if (idx !== -1) QUESTIONS[idx] = question; else QUESTIONS.push(question);
-      if (editingId !== question.id) delete REGLETTES[editingId];
-    } else {
-      if (QUESTIONS.find(q => q.id === question.id)) {
-        return errResp(`L'identifiant ${question.id} existe déjà`, 409);
-      }
-      QUESTIONS.push(question);
-    }
-    REGLETTES[question.id] = reglette || {};
-  }
-
-  // 4. Régénérer questions.js
-  const newContent = generateQuestionsJs(QUESTIONS, REGLETTES, IMAGE_DB);
-  const commitMsg = action === 'delete'
-    ? `Supprimer ${question.id}`
-    : (editingId ? `Modifier ${question.id} — ${question.oi}` : `Ajouter ${question.id} — ${question.oi} (${question.periode})`);
-
-  // 5. PUT vers GitHub (jusqu'à 2 tentatives sur conflit SHA)
-  let newSha;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) {
-      // Le SHA a changé depuis qu'on a lu : on relit et on réapplique
-      try {
-        let freshContent;
-        ({ sha, content: freshContent } = await fetchQuestionsRaw(token));
-        const fn2 = new Function(freshContent + '\nreturn { QUESTIONS, REGLETTES, IMAGE_DB };');
-        const fresh = fn2();
-        // Réappliquer la même mutation sur l'état frais
-        if (action === 'delete') {
-          const idx = fresh.QUESTIONS.findIndex(q => q.id === question.id);
-          if (idx !== -1) fresh.QUESTIONS.splice(idx, 1);
-          delete fresh.REGLETTES[question.id];
-          QUESTIONS = fresh.QUESTIONS; REGLETTES = fresh.REGLETTES; IMAGE_DB = fresh.IMAGE_DB;
-        } else {
-          if (editingId) {
-            const idx = fresh.QUESTIONS.findIndex(q => q.id === editingId);
-            if (idx !== -1) fresh.QUESTIONS[idx] = question; else fresh.QUESTIONS.push(question);
-            if (editingId !== question.id) delete fresh.REGLETTES[editingId];
-          } else if (!fresh.QUESTIONS.find(q => q.id === question.id)) {
-            fresh.QUESTIONS.push(question);
-          } else {
-            // L'ID a été pris par quelqu'un d'autre entre la lecture initiale et cette
-            // relecture après conflit 409 — ne JAMAIS abandonner silencieusement l'ajout
-            // (avant ce correctif : la mutation était ignorée mais la réponse restait
-            // ok:true, donnant l'illusion côté client que la question avait été publiée —
-            // cause probable des pertes silencieuses Q712/Q738/Q745/Q767/Q772/Q779).
-            return errResp(`L'identifiant ${question.id} a été ajouté par un autre utilisateur entre-temps. Rechargez (F5).`, 409);
-          }
-          fresh.REGLETTES[question.id] = reglette || {};
-          QUESTIONS = fresh.QUESTIONS; REGLETTES = fresh.REGLETTES; IMAGE_DB = fresh.IMAGE_DB;
-        }
-      } catch (e) {
-        return errResp('Rechargement GitHub échoué : ' + e.message, 502);
-      }
-      await new Promise(r => setTimeout(r, 1000));
-    }
-
-    const putResp = await fetch(
-      `https://api.github.com/repos/${OWNER}/${REPO}/contents/${QUESTIONS_PATH}`,
-      {
-        method: 'PUT',
-        headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json', 'User-Agent': 'hqccssbf-worker' },
-        body: JSON.stringify({ message: commitMsg, content: utf8b64(generateQuestionsJs(QUESTIONS, REGLETTES, IMAGE_DB)), sha, branch: BRANCH }),
-      }
-    );
-
-    if (putResp.ok) {
-      const putData = await putResp.json();
-      newSha = putData.content.sha;
-      break;
-    }
-
-    const errData = await putResp.json().catch(() => ({}));
-    const errMsg  = errData.message || String(putResp.status);
-    const isConflict = putResp.status === 409 || errMsg.toLowerCase().includes('fast forward') || errMsg.toLowerCase().includes('conflict');
-    if (!isConflict || attempt === 1) {
-      return errResp(isConflict ? 'Conflit persistant. Rechargez la page (F5) et réessayez.' : errMsg, putResp.status);
-    }
-  }
-
-  // L'écriture GitHub a déjà réussi à ce stade : une erreur ici ne doit pas transformer
-  // un succès en réponse d'échec (le client réessaierait et dupliquerait la mutation).
-  let nextId = null;
-  try {
-    const nums = QUESTIONS.map(q => parseInt(String(q.id).replace(/\D/g, ''))).filter(n => !isNaN(n));
-    nextId = 'Q' + (nums.length ? Math.max(...nums) + 1 : 1);
-  } catch (_) {}
-
-  return jsonResp({ ok: true, sha: newSha, nextId });
+    const {sha,content}=await fetchQuestionsRaw(token);
+    const {QUESTIONS,REGLETTES,IMAGE_DB}=parseBank(content);
+    const idx=QUESTIONS.findIndex(q=>q.id===question.id);
+    if(action==='delete'||editingId){
+      if(idx<0||!expectedQuestion||JSON.stringify(QUESTIONS[idx])!==JSON.stringify(expectedQuestion))return errResp('Question modifiée depuis son ouverture. Rechargez avant de publier.',409);
+    }else if(idx>=0)return errResp('Identifiant déjà utilisé',409);
+    if(action==='delete'){QUESTIONS.splice(idx,1);delete REGLETTES[question.id];}
+    else {if(idx<0)QUESTIONS.push(question);else QUESTIONS[idx]=question;REGLETTES[question.id]=reglette;}
+    const message=action==='delete'?'Supprimer '+question.id:(editingId?'Modifier ':'Ajouter ')+question.id+' — '+question.oi;
+    const result=await hqcCommitBank({token,expectedSha:sha,bank:generateQuestionsJs(QUESTIONS,REGLETTES,IMAGE_DB),index:generateIndexJs(QUESTIONS),message,request:(url,opts)=>fetch(url,{...opts,headers:{...opts.headers,'User-Agent':'hqccssbf-worker'}})});
+    ctx.waitUntil(doBackupAndPrune(token,content));
+    const nextId='Q'+(Math.max(0,...QUESTIONS.map(q=>Number(q.id.slice(1))))+1);
+    return jsonResp({ok:true,sha:result.sha,nextId});
+  }catch(e){console.error('Publication HQC',e.message);return errResp(e.status===409?'Conflit de publication : rechargez la banque.':'Publication non confirmée : vérifiez la banque avant de réessayer.',e.status===409?409:502);}
 }
 
 // ── Point d'entrée ────────────────────────────────────────────────────────────

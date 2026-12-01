@@ -208,31 +208,23 @@
 <script src="contexte.js"></script>
 <script src="oi-config.js?v=1"></script>
 <script src="filters.js?v=1"></script>
-<script src="app.js?v=56"></script>
+<script src="bank-parser.js?v=1"></script>
+<script src="app.js?v=57"></script>
 <script>
   // Charge questions-index.js (~200 Ko, champs grille seulement) pour affichage immédiat.
   // Les données complètes (documents, réponse, guide, réglettes) sont chargées en lazy
   // par app.js (ensureDataLoaded) au premier clic « Détail », prévisualisation ou DOCX.
-  (function loadIndex() {
-    function fallback() {
-      var qs = document.createElement('script');
-      qs.src = 'questions-index.js?v=1&t=' + Date.now();
-      qs.onload = function() { initSite(); };
-      document.head.appendChild(qs);
+  (async function loadIndex() {
+    try {
+      const r=await fetch('questions-index.js?t='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(12000)});
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      window.QUESTIONS=parseBank(await r.text()).QUESTIONS;
+      initSite();
+    } catch(e) {
+      const notice=document.createElement('p');
+      notice.setAttribute('role','alert');notice.textContent='Impossible de charger la banque. Rechargez la page.';
+      document.body.prepend(notice);console.error(e);
     }
-    fetch('questions-index.js?v=1&t=' + Date.now(), { cache: 'no-cache' })
-      .then(function(r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function(src) {
-        var ok = false;
-        try {
-          var s = document.createElement('script');
-          s.textContent = src;
-          document.head.appendChild(s);
-          ok = (typeof QUESTIONS !== 'undefined');
-        } catch (e) { ok = false; }
-        if (ok) initSite(); else fallback();
-      })
-      .catch(fallback);
   })();
 </script>
 <script>

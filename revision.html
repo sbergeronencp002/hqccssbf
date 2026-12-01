@@ -2,6 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
+<meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
@@ -151,6 +152,8 @@ header nav a:hover { background:rgba(255,255,255,.12); color:#fff; }
 </div>
 
 <script src="oi-config.js?v=1"></script>
+<script src="bank-parser.js?v=1"></script>
+<script src="bank-commit.js?v=1"></script>
 <script src="questions-io.js?v=3"></script>
 <script src="contexte.js"></script>
 <script src="filters.js?v=1"></script>
@@ -214,7 +217,7 @@ function rvOiStyle(oi) {
 
 // Token lu depuis le stockage partagé avec admin.html/documents.html (jamais saisi ici)
 function rvGetToken() {
-  return localStorage.getItem('gh_token') || sessionStorage.getItem('gh_token') || '';
+  return sessionStorage.getItem('hqc_gh_token') || '';
 }
 function rvRequireToken() {
   const t = rvGetToken();
@@ -236,7 +239,7 @@ async function rvFetchQuestionsJsSource(headers) {
     content = new TextDecoder('utf-8').decode(rawBytes);
   } else if(dq.download_url) {
     const dlUrl = dq.download_url.includes('?') ? dq.download_url + '&t=' + Date.now() : dq.download_url + '?t=' + Date.now();
-    const raw = await fetch(dlUrl, {cache: 'no-store'});
+    const raw = await fetch(dlUrl, {cache: 'no-store', signal: AbortSignal.timeout(12000)});
     if(!raw.ok) throw new Error('Impossible de télécharger questions.js : ' + raw.status);
     content = await raw.text();
   } else {
@@ -266,8 +269,7 @@ async function rvFetchStableQuestionsJs(headers) {
     if(next.sha === prev.sha) return next;
     prev = next;
   }
-  console.warn('questions.js : lectures instables après ' + RV_STABLE_READ_MAX_WAIT_MS + ' ms — poursuite avec la dernière lecture disponible.');
-  return prev;
+  throw new Error('Lecture de la banque instable. Rechargez avant de modifier.');
 }
 
 // Lecture fraîche (stabilisée) de questions.js → mutation ciblée → réécriture (PUT), 1 retry sur conflit SHA
@@ -277,23 +279,14 @@ async function rvApplyQuestionsEdit(mutate, commitMsg) {
     const { content, sha } = await rvFetchStableQuestionsJs({Authorization: 'token ' + token});
     let parsed;
     try {
-      parsed = new Function(content + '\n return { REGLETTES, IMAGE_DB, QUESTIONS };')();
+      parsed = parseBank(content);
     } catch(e) {
       throw new Error('questions.js illisible : ' + e.message);
     }
     const changed = mutate(parsed);
     if(!changed) return false;
-    const out = generateQuestionsJs(parsed.QUESTIONS, parsed.REGLETTES, parsed.IMAGE_DB);
-    const enc = new TextEncoder().encode(out);
-    let binary = ''; enc.forEach(b => binary += String.fromCharCode(b));
-    const rp = await fetch(RV_API + 'questions.js', {
-      method: 'PUT',
-      headers: {Authorization: 'token ' + token, 'Content-Type': 'application/json'},
-      body: JSON.stringify({message: commitMsg, content: btoa(binary), sha: sha})
-    });
-    if(rp.ok) return true;
-    if(rp.status === 409 && attempt === 0) continue;
-    throw new Error('Échec écriture questions.js (' + rp.status + ')');
+    await hqcCommitBank({token,expectedSha:sha,bank:generateQuestionsJs(parsed.QUESTIONS,parsed.REGLETTES,parsed.IMAGE_DB),index:generateIndexJs(parsed.QUESTIONS),message:commitMsg});
+    return true;
   }
   throw new Error('Conflit persistant — réessayez.');
 }
@@ -1042,21 +1035,14 @@ document.addEventListener('keydown', e => {
 // sous cette URL fixe, masquant les questions ajoutées/modifiées depuis.
 (function loadQuestionsThenInit() {
   function runSource(src) {
-    try {
-      const s = document.createElement('script');
-      s.textContent = src;
-      document.head.appendChild(s);
-      return typeof QUESTIONS !== 'undefined';
-    } catch (e) { return false; }
+    try { Object.assign(window,parseBank(src)); return true; } catch(e) { console.error(e); return false; }
   }
   function scriptTagFallback() {
-    const qs = document.createElement('script');
-    qs.src = 'questions.js?v=1&t=' + Date.now();
-    qs.onload = () => { rvPopulateFilters(); rvApplyFilters(); };
-    document.head.appendChild(qs);
+    const notice=document.createElement('p');notice.setAttribute('role','alert');
+    notice.textContent='Banque indisponible ou invalide. Rechargez la page.';document.body.prepend(notice);
   }
   function staticFetchFallback() {
-    fetch('questions.js?t=' + Date.now(), { cache: 'no-store' })
+    fetch('questions.js?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(12000) })
       .then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })
       .then(src => { if (runSource(src)) { rvPopulateFilters(); rvApplyFilters(); } else scriptTagFallback(); })
       .catch(scriptTagFallback);
@@ -1080,7 +1066,7 @@ document.addEventListener('keydown', e => {
       }
       if (d.download_url) {
         const dlUrl = d.download_url + (d.download_url.includes('?') ? '&' : '?') + 't=' + Date.now();
-        return fetch(dlUrl, { cache: 'no-store' }).then(raw => {
+        return fetch(dlUrl, { cache: 'no-store', signal: AbortSignal.timeout(12000) }).then(raw => {
           if (!raw.ok) throw new Error('download_url ' + raw.status);
           return raw.text();
         });

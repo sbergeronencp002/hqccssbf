@@ -26,6 +26,7 @@ jobs:
             questions.js
             questions-index.js
             tools/apply-mutation.mjs
+            worker/parse-bank.mjs
           sparse-checkout-cone-mode: false
 
       - name: Appliquer la mutation
@@ -48,7 +49,6 @@ jobs:
           # étant rare (fenêtre de quelques secondes).
           if ! git push; then
             echo "Push rejeté (main a avancé) — rebase et nouvel essai…"
-            git fetch origin main
-            git rebase origin/main
-            git push
+            echo 'Publication non confirmée : rechargez la banque.' >&2
+            exit 1
           fi

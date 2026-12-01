@@ -1,10 +1,11 @@
+import {parseBank} from '../worker/parse-bank.mjs';
 // Script exécuté par la GitHub Action "publish-question".
 // Lit questions.js, applique la mutation depuis PAYLOAD, réécrit le fichier.
 
 import { readFileSync, writeFileSync } from 'fs';
 
 const payload = JSON.parse(process.env.PAYLOAD);
-const { action, question, reglette, editingId } = payload;
+const { action, question, reglette, editingId, expectedQuestion } = payload;
 
 if (!['upsert','delete'].includes(action)) { console.error('Action invalide'); process.exit(1); }
 if (typeof question?.id !== 'string' || !/^Q\d+$/.test(question.id)) { console.error('question.id manquant'); process.exit(1); }
@@ -41,10 +42,13 @@ if (action !== 'delete') {
 const content = readFileSync('questions.js', 'utf-8');
 let QUESTIONS, REGLETTES, IMAGE_DB;
 try {
-  const fn = new Function(content + '\nreturn { QUESTIONS, REGLETTES, IMAGE_DB };');
-  ({ QUESTIONS, REGLETTES, IMAGE_DB } = fn());
+  ({QUESTIONS,REGLETTES,IMAGE_DB}=parseBank(content));
 } catch(e) { console.error('Parse error:', e.message); process.exit(1); }
 
+if (action==='delete'||editingId) {
+ const current=QUESTIONS.find(q=>q.id===question.id);
+ if(!current||!expectedQuestion||JSON.stringify(current)!==JSON.stringify(expectedQuestion)){console.error('Conflit de modification. Rechargez.');process.exit(1);}
+}
 // ── Appliquer la mutation ────────────────────────────────────────────────────
 if (action === 'delete') {
   const idx = QUESTIONS.findIndex(q => q.id === question.id);

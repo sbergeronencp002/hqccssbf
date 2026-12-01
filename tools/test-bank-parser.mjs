@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {parseBank} from '../worker/parse-bank.mjs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const source=read('questions.js');
+const full=parseBank(source);
+assert.deepEqual(full,new Function(source+';return {QUESTIONS,REGLETTES,IMAGE_DB}')());
+const index=parseBank(read('questions-index.js')).QUESTIONS;
+const keys=['id','niveau','oi','periode','points','soustag','aspects','enonce','updatedAt'];
+assert.deepEqual(index,full.QUESTIONS.map(q=>Object.fromEntries(keys.filter(k=>q[k]!==undefined).map(k=>[k,q[k]]))));
+assert.equal(read('bank-parser.js'),read('worker/parse-bank.mjs').replace('export function','function'));
+for(const bad of ['const QUESTIONS=[alert(1)]','const QUESTIONS=[];alert(1)','const QUESTIONS=[{__proto__:{x:1}}]','const QUESTIONS=[{id:"Q1",id:"Q2"}]'])assert.throws(()=>parseBank(bad));
+console.log('✓ Parseur : banque et index cohérents, littéraux seulement.');

@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {hqcCommitBank} from '../worker/bank-commit.mjs';
+let calls=[];
+const fixture={'ref/heads/main':{object:{sha:'parent'}},'commits/parent':{tree:{sha:'tree0'}},'trees/tree0':{tree:[{path:'questions.js',sha:'before'}]},trees:{sha:'tree1',tree:[{path:'questions.js',sha:'after'}]},commits:{sha:'next'},'refs/heads/main':{}};
+const req=async(url,o)=>{let p=url.split('/git/')[1];calls.push({p,m:o.method,b:o.body&&JSON.parse(o.body)});return new Response(JSON.stringify(fixture[p]),{status:200});};
+const args={token:'test',expectedSha:'before',bank:'bank',index:'index',message:'test',request:req};
+assert.deepEqual(await hqcCommitBank(args),{sha:'after',commit:'next'});
+assert.deepEqual(calls.find(x=>x.p==='trees').b.tree.map(x=>x.path),['questions.js','questions-index.js']);
+assert.equal(calls.at(-1).b.force,false);
+calls=[];await assert.rejects(hqcCommitBank({...args,expectedSha:'stale'}),e=>e.status===409);assert.equal(calls.length,3);
+await assert.rejects(hqcCommitBank({...args,request:(url,o)=>o.method==='PATCH'?Promise.resolve(new Response(JSON.stringify({message:'not a fast forward'}),{status:422})):req(url,o)}),e=>e.status===409);
+assert.equal(readFileSync(new URL('../bank-commit.js',import.meta.url),'utf8'),readFileSync(new URL('../worker/bank-commit.mjs',import.meta.url),'utf8').replace('export async function','async function'));
+console.log('✓ Publication atomique : banque + index, conflit et refus du force-push.');

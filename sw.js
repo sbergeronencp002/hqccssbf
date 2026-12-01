@@ -8,11 +8,12 @@
 // ⚠️ CACHE doit être incrémenté à chaque changement de PRECACHE (cf. CLAUDE.md, table
 // « Cache-bust actuel ») — sinon les navigateurs déjà visités gardent l'ancienne liste
 // indéfiniment (self.skipWaiting()/clients.claim() ne rechargent pas les onglets ouverts).
-const CACHE = 'hqc-v12';
+const CACHE = 'hqc-v13';
 const PRECACHE = [
   './style.css?v=35',
-  './app.js?v=56',
+  './app.js?v=57',
   './filters.js?v=1',
+  './bank-parser.js?v=1',
   './oi-config.js?v=1',
 ];
 // Précachés (comme repli hors-ligne) mais TOUJOURS revalidés réseau-first dans le

@@ -107,7 +107,7 @@ async function ensureDataLoaded() {
       if (!r2.ok) throw new Error('Impossible de charger les données complètes (' + r2.status + ')');
       src = await r2.text();
     }
-    const result = new Function(src + '\nreturn{REGLETTES,IMAGE_DB,QUESTIONS}')();
+    const result = parseBank(src);
     REGLETTES = result.REGLETTES;
     IMAGE_DB  = result.IMAGE_DB;
     // Enrichir les objets slim déjà dans Q_MAP avec les champs complets
