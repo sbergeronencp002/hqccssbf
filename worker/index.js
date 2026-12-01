@@ -1,5 +1,5 @@
 import {parseBank} from './parse-bank.mjs';
-import {hqcCommitBank} from './bank-commit.mjs';
+import {hqcCommitBank,hqcReadBankBlob} from './bank-commit.mjs';
 // ─────────────────────────────────────────────────────────────────────────────
 // Cloudflare Worker — hqccssbf-admin
 //
@@ -148,24 +148,7 @@ function validateQuestionPayload(q) {
 // ── Fetch questions.js depuis GitHub ─────────────────────────────────────────
 
 async function fetchQuestionsRaw(token) {
-  const resp = await fetch(
-    `https://api.github.com/repos/${OWNER}/${REPO}/contents/${QUESTIONS_PATH}`,
-    { headers: { Authorization: `token ${token}`, 'User-Agent': 'hqccssbf-worker' }, cache: 'no-store' }
-  );
-  if (!resp.ok) throw new Error('GitHub fetch ' + resp.status);
-  const data = await resp.json();
-  const sha = data.sha;
-  let content;
-  if (data.content) {
-    content = b64utf8(data.content);
-  } else if (data.download_url) {
-    const raw = await fetch(data.download_url + '?t=' + Date.now(), { cache: 'no-store' });
-    if (!raw.ok) throw new Error('GitHub download ' + raw.status);
-    content = await raw.text();
-  } else {
-    throw new Error('Réponse inattendue de GitHub');
-  }
-  return { sha, content };
+ return hqcReadBankBlob({Authorization:'token '+token,'User-Agent':'hqccssbf-worker'});
 }
 
 // Comme fetchQuestionsRaw, mais confirme la fraîcheur par une courte double lecture
@@ -272,7 +255,7 @@ async function handlePublish(request, env, ctx) {
   if(Number(request.headers.get('content-length'))>MAX_BODY_BYTES)return errResp('Payload trop volumineux',413);
   let body;try{body=await readBounded(request,MAX_BODY_BYTES);}catch(e){return errResp(e.status===413?'Payload trop volumineux':'JSON invalide',e.status||400);}
   if(!body||typeof body!=='object'||Array.isArray(body)||!safeObject(body))return errResp('JSON invalide');
-  const {secret,action,question,reglette,editingId,expectedQuestion}=body;
+  const {secret,action,question,reglette,editingId,expectedQuestion,expectedReglette}=body;
   if(!secret||!timingSafeEqual(secret,env.WORKER_SECRET))return errResp('Non autorisé',401);
   if(!['upsert','delete'].includes(action)||typeof question?.id!=='string'||!/^Q[1-9]\d*$/.test(question.id))return errResp('Action ou identifiant invalide');
   if(editingId&&editingId!==question.id)return errResp('Identifiant modifié',409);
@@ -287,7 +270,7 @@ async function handlePublish(request, env, ctx) {
     const {QUESTIONS,REGLETTES,IMAGE_DB}=parseBank(content);
     const idx=QUESTIONS.findIndex(q=>q.id===question.id);
     if(action==='delete'||editingId){
-      if(idx<0||!expectedQuestion||JSON.stringify(QUESTIONS[idx])!==JSON.stringify(expectedQuestion))return errResp('Question modifiée depuis son ouverture. Rechargez avant de publier.',409);
+      if(idx<0||!expectedQuestion||JSON.stringify(QUESTIONS[idx])!==JSON.stringify(expectedQuestion)||JSON.stringify(REGLETTES[question.id]??null)!==JSON.stringify(expectedReglette??null))return errResp('Question modifiée depuis son ouverture. Rechargez avant de publier.',409);
     }else if(idx>=0)return errResp('Identifiant déjà utilisé',409);
     if(action==='delete'){QUESTIONS.splice(idx,1);delete REGLETTES[question.id];}
     else {if(idx<0)QUESTIONS.push(question);else QUESTIONS[idx]=question;REGLETTES[question.id]=reglette;}

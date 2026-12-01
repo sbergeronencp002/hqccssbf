@@ -11,7 +11,7 @@
 <script src="contexte.js"></script>
 <script src="oi-config.js?v=1"></script>
 <script src="bank-parser.js?v=1"></script>
-<script src="bank-commit.js?v=1"></script>
+<script src="bank-commit.js?v=2"></script>
 <script src="questions-io.js?v=3"></script>
 <script src="question-validator.js?v=1"></script>
 <style>
@@ -514,7 +514,7 @@ const BRANCH = 'main';
 // jour-là venaient d'un onglet obsolète). ADMIN_BUILD doit être incrémenté à
 // chaque modification d'admin.html ; isAdminStale() compare avec la version
 // réellement déployée avant chaque publication.
-const ADMIN_BUILD = '2026-11-30-audit-2';
+const ADMIN_BUILD = '2026-11-30-audit-3';
 async function isAdminStale() {
   try {
     const r = await fetch(`admin.html?t=${Date.now()}`, { cache: 'no-store' });
@@ -536,7 +536,8 @@ function showStaleBanner() {
 // ── Worker URL ────────────────────────────────────────────────────────
 // URL assignée par Cloudflare après le premier déploiement (wrangler deploy).
 // Format : https://hqccssbf-admin.<sous-domaine-CF>.workers.dev
-const WORKER_URL = localStorage.getItem('workerUrl') || '';
+const WORKER_URL = 'https://hqccssbf-admin.sbergeron-ens.workers.dev';
+function getTrustedWorkerUrl(){const s=(localStorage.getItem('workerUrl')||'').replace(/\/$/,'');return s===WORKER_URL?s:'';}
 
 // Clé partagée avec le Worker (même valeur que le secret WORKER_SECRET
 // configuré via wrangler secret put). Stockée dans localStorage.
@@ -1102,33 +1103,7 @@ function loadQuestion(id) {
 // ── SUPPRIMER QUESTION ────────────────────────────────────────────────
 // Lit questions.js via l'API Contents (avec fallback download_url si > 1 Mo).
 // Retourne { sha, content (texte JS brut) }.
-async function _fetchQuestionsRaw(headers) {
-  const r = await fetch(
-    `https://api.github.com/repos/${OWNER}/${REPO}/contents/questions.js?ref=${BRANCH}&t=${Date.now()}`,
-    { headers, cache: 'no-store' }
-  );
-  if(!r.ok) throw new Error('Impossible de lire questions.js : ' + r.status);
-  const data = await r.json();
-  const sha = data.sha;
-  let content;
-  if(data.content) {
-    // Fichier ≤ 1 Mo : contenu inline base64
-    const rawB64 = data.content.replace(/\n/g,'');
-    const binary = atob(rawB64);
-    const bytes = new Uint8Array(binary.length);
-    for(let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    content = new TextDecoder('utf-8').decode(bytes);
-  } else if(data.download_url) {
-    // Fichier > 1 Mo : téléchargement direct
-    const dlUrl = data.download_url.includes('?') ? data.download_url + '&t=' + Date.now() : data.download_url + '?t=' + Date.now();
-    const raw = await fetch(dlUrl, { cache: 'no-store' });
-    if(!raw.ok) throw new Error('Impossible de télécharger questions.js : ' + raw.status);
-    content = await raw.text();
-  } else {
-    throw new Error("Réponse inattendue de l'API GitHub pour questions.js");
-  }
-  return { sha, content };
-}
+async function _fetchQuestionsRaw(headers) { return hqcReadBankBlob(headers); }
 
 // IDs déjà confirmés par un PUT GitHub réussi dans CETTE session (contrairement à
 // currentQuestions, qui peut aussi contenir une question tout juste poussée localement par
@@ -1146,21 +1121,7 @@ function _assignFreshState(sha, content) {
   } catch(e) {
     throw new Error('questions.js est invalide ou corrompu : ' + e.message);
   }
-  // Garde-fou anti-régression : un réplica de l'API GitHub peut sembler « stable »
-  // (deux lectures consécutives identiques dans fetchFreshStateStable) tout en étant EN
-  // RETARD sur le vrai HEAD (§ Latence de propagation plus haut). Sans cette fusion, une
-  // relecture qui atterrit sur un tel réplica écraserait silencieusement une question que
-  // CETTE session vient elle-même de publier avec succès un instant plus tôt — vécu avec
-  // Q712/Q738/Q745/Q767/Q772/Q779 (2026-07-16 au 18) : chacune committée avec succès, puis
-  // effacée par la publication suivante qui a relu un état antérieur sans avertissement ni
-  // conflit 409. Toute question déjà CONFIRMÉE localement (confirmedIds) et absente de la
-  // relecture est réinjectée plutôt que perdue.
-  const freshIds = new Set(result.QUESTIONS.map(q => q.id));
-  const missing = currentQuestions.filter(q => confirmedIds.has(q.id) && !freshIds.has(q.id));
-  if(missing.length) {
-    console.warn('questions.js : relecture en retard détectée — réinjection de ' + missing.length + ' question(s) connue(s) localement : ' + missing.map(q=>q.id).join(', '));
-    result.QUESTIONS = result.QUESTIONS.concat(missing);
-  }
+  // Le contenu est lié à son SHA : ne jamais réinjecter un ID supprimé par un autre utilisateur.
   questionsFileSha = sha;
   currentQuestions = result.QUESTIONS;
   currentReglettes = result.REGLETTES;
@@ -1204,13 +1165,14 @@ async function fetchFreshStateStable(token) {
 
 async function supprimerQuestion() {
   if(!editingId) return;
+  if(await isAdminStale()){toast('Rechargez cette page avant de supprimer.','err');return;}
   if(!confirm(`Supprimer ${editingId} ? (les autres questions conservent leur identifiant)`)) return;
 
   const btn = document.getElementById('btn-supprimer');
   setFormLocked(true, btn);
   btn.disabled = true; btn.textContent = '⏳ Suppression…';
 
-  const workerUrl    = localStorage.getItem('workerUrl') || '';
+  const workerUrl    = getTrustedWorkerUrl();
   const workerSecret = getWorkerSecret();
 
   try {
@@ -1223,13 +1185,13 @@ async function supprimerQuestion() {
         const resp = await fetch(workerUrl + '/publish', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ secret: workerSecret, action: 'delete', question: { id: idSupp }, expectedQuestion: currentQuestions.find(x=>x.id===idSupp) })
+          body: JSON.stringify({ secret: workerSecret, action: 'delete', question: { id: idSupp }, expectedQuestion: currentQuestions.find(x=>x.id===idSupp), expectedReglette: currentReglettes[idSupp]??null })
         });
         const data = await resp.json().catch(() => ({ ok: false, error: resp.status }));
         if(!data.ok) throw new Error(data.error || resp.status);
         currentQuestions = currentQuestions.filter(q => q.id !== idSupp);
         delete currentReglettes[idSupp];
-        questionsFileSha = data.sha;
+        questionsFileSha = ''; // état local non autoritaire après écriture serveur
         confirmedIds = new Set(currentQuestions.map(q => q.id));
         workerOk = true;
         // Voie Worker : ne touche pas questions-index.js (voir même commentaire dans publier())
@@ -1242,7 +1204,7 @@ async function supprimerQuestion() {
       const token = getToken();
       if(!token) { toast('Saisis ton token GitHub (ou configure le Worker).', 'err'); return; }
 
-      await fetchFreshStateStable(token);
+      if(await isAdminStale())throw new Error('Rechargez cette page avant de supprimer.');
       await putQuestionsJsWithRetry(token, `Supprimer ${idSupp}`, () => {
         currentQuestions = currentQuestions.filter(q => q.id !== idSupp);
         delete currentReglettes[idSupp];
@@ -1283,6 +1245,7 @@ async function uploadImage() {
   if(!token) { toast('Saisis ton token GitHub.', 'err'); return; }
   const file = document.getElementById('upload-file').files[0];
   if(!file) { toast('Sélectionne un fichier image.', 'err'); return; }
+  if(file.size>20*1024*1024||!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)){toast('Image non prise en charge (20 Mo maximum).','err');return;}
   // Nom de base SANS extension : l'extension finale dépend du format choisi plus bas.
   const baseName = (document.getElementById('upload-name').value.trim() || file.name)
     .replace(/\.(png|jpe?g|webp|gif)$/i, '')
@@ -1421,7 +1384,7 @@ async function init() {
   localStorage.removeItem('gh_token');sessionStorage.removeItem('gh_token');localStorage.removeItem('workerSecret');
   document.getElementById('gh-token').value=sessionStorage.getItem('hqc_gh_token')||'';
   // Charger Worker URL + secret
-  const savedWorkerUrl = localStorage.getItem('workerUrl') || '';
+  const savedWorkerUrl = getTrustedWorkerUrl();
   const savedWorkerSecret = getWorkerSecret();
   if(savedWorkerUrl) document.getElementById('worker-url').value = savedWorkerUrl;
   if(savedWorkerSecret) document.getElementById('worker-secret').value = savedWorkerSecret;
@@ -2222,6 +2185,7 @@ async function pruneBackups(token) {
 // relecture (via fetchFreshStateStable, voir plus haut) ne se produit qu'en cas de
 // conflit 409.
 async function putQuestionsJsWithRetry(token,commitMsg,mutate) {
+  if(!questionsFileSha)throw new Error('Rechargez la banque avant de publier directement.');
   const old=JSON.stringify({currentQuestions,currentReglettes,currentImageDb});
   try {
     mutate();
@@ -2253,7 +2217,7 @@ async function publier() {
     toast('Rechargez cette page avant de publier.', 'err'); return;
   }
 
-  const workerUrl    = localStorage.getItem('workerUrl') || '';
+  const workerUrl    = getTrustedWorkerUrl();
   const workerSecret = getWorkerSecret();
 
   // ── Voie Worker (rapide) ──────────────────────────────────────────────
@@ -2289,7 +2253,7 @@ async function publier() {
       const resp = await fetch(workerUrl + '/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secret: workerSecret, action: 'upsert', question: q, reglette: r ?? currentReglettes[q.id] ?? { oi: q.oi, colonnes:[], niveaux:[] }, editingId, expectedQuestion: editingId ? currentQuestions.find(x=>x.id===editingId) : null })
+        body: JSON.stringify({ secret: workerSecret, action: 'upsert', question: q, reglette: r ?? currentReglettes[q.id] ?? { oi: q.oi, colonnes:[], niveaux:[] }, editingId, expectedQuestion: editingId ? currentQuestions.find(x=>x.id===editingId) : null, expectedReglette: editingId ? currentReglettes[editingId]??null : null })
       });
       const data = await resp.json().catch(() => ({ ok: false, error: resp.status }));
       if(!data.ok) throw new Error(data.error || resp.status);
@@ -2306,7 +2270,7 @@ async function publier() {
         currentQuestions.push(q);
       }
       if(r != null) currentReglettes[q.id] = r;
-      questionsFileSha = data.sha;
+      questionsFileSha = ''; // état local non autoritaire après écriture serveur
       confirmedIds = new Set(currentQuestions.map(x => x.id));
       // Voie Worker : questions.js est déjà à jour côté serveur mais le Worker ne touche pas
       // à questions-index.js (chargé par index.html au démarrage) — le publier nous-mêmes ici,
@@ -2348,15 +2312,7 @@ async function publier() {
   status.textContent = '';
 
   try {
-    // Backup automatique (fire-and-forget)
-    const ts = new Date().toISOString().slice(0,19).replace('T','_').replace(/:/g,'-');
-    const backupB64 = utf8b64(generateQuestionsJs(currentQuestions, currentReglettes, currentImageDb));
-    fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/backups/questions-${ts}.js`, {
-      method:'PUT',
-      headers:{ Authorization:`token ${token}`, 'Content-Type':'application/json' },
-      body: JSON.stringify({ message:`Backup auto ${ts}`, content: backupB64, branch: BRANCH })
-    }).then(() => pruneBackups(token)).catch(()=>{});
-
+    // La version précédente est conservée dans l'historique Git ; ne pas créer de commit concurrent avant publication.
     const q = buildQuestion();
     const r = buildReglette(q.id);
 

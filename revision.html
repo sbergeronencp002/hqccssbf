@@ -153,7 +153,7 @@ header nav a:hover { background:rgba(255,255,255,.12); color:#fff; }
 
 <script src="oi-config.js?v=1"></script>
 <script src="bank-parser.js?v=1"></script>
-<script src="bank-commit.js?v=1"></script>
+<script src="bank-commit.js?v=2"></script>
 <script src="questions-io.js?v=3"></script>
 <script src="contexte.js"></script>
 <script src="filters.js?v=1"></script>
@@ -229,24 +229,7 @@ const RV_API  = 'https://api.github.com/repos/' + RV_REPO + '/contents/';
 
 // Lit questions.js depuis l'API GitHub Contents et décode son contenu source (base64
 // inline si ≤ 1 Mo, sinon téléchargement via download_url). Retourne { content, sha }.
-async function rvFetchQuestionsJsSource(headers) {
-  const rq = await fetch(RV_API + 'questions.js?t=' + Date.now(), { headers, cache: 'no-store' });
-  if(!rq.ok) throw new Error('Lecture questions.js (' + rq.status + ')');
-  const dq = await rq.json();
-  let content;
-  if(dq.content) {
-    const rawBytes = Uint8Array.from(atob(dq.content.replace(/\n/g,'')), c => c.charCodeAt(0));
-    content = new TextDecoder('utf-8').decode(rawBytes);
-  } else if(dq.download_url) {
-    const dlUrl = dq.download_url.includes('?') ? dq.download_url + '&t=' + Date.now() : dq.download_url + '?t=' + Date.now();
-    const raw = await fetch(dlUrl, {cache: 'no-store', signal: AbortSignal.timeout(12000)});
-    if(!raw.ok) throw new Error('Impossible de télécharger questions.js : ' + raw.status);
-    content = await raw.text();
-  } else {
-    throw new Error("Réponse inattendue de l'API GitHub pour questions.js");
-  }
-  return { content, sha: dq.sha };
-}
+async function rvFetchQuestionsJsSource(headers) {return hqcReadBankBlob(headers);}
 
 // GitHub peut mettre plusieurs dizaines de secondes à propager un commit sur tous ses
 // réplicas de lecture (vécu le 2026-07-13 : une « lecture fraîche » 35 s après un commit
@@ -753,6 +736,7 @@ async function rvSaveGuide() {
       if(typeof target.guide !== 'string' && target.guide !== false && target.guide !== undefined) {
         throw new Error('Ce guide est un tableau — non modifiable ici.');
       }
+      if(JSON.stringify(target.guide??null)!==JSON.stringify(q.guide??null))throw new Error('Guide modifié ailleurs : rechargez.');
       if((target.guide || '') === newVal) return false;
       target.guide = newVal;
       return true;
@@ -826,6 +810,7 @@ async function rvSaveEnonce() {
     const changed = await rvApplyQuestionsEdit(parsed => {
       const target = parsed.QUESTIONS.find(x => x.id === id);
       if(!target) throw new Error('Question ' + id + ' introuvable');
+      if((target.enonce||'')!==(q.enonce||''))throw new Error('Énoncé modifié ailleurs : rechargez.');
       if((target.enonce || '') === newVal) return false;
       target.enonce = newVal;
       return true;
@@ -930,6 +915,7 @@ async function rvSaveDocEdit(docIdx, colIdx) {
       if(!target) throw new Error('Question ' + id + ' introuvable');
       const tCol = target.documents?.[docIdx]?.cols?.[colIdx];
       if(!tCol) throw new Error('Document introuvable — la structure a peut-être changé, rechargez (F5).');
+      if(JSON.stringify(tCol)!==JSON.stringify(col))throw new Error('Document modifié ailleurs : rechargez.');
       const before = JSON.stringify(tCol);
       rvApplyDocFields(tCol, fields);
       return JSON.stringify(tCol) !== before;

@@ -8,7 +8,7 @@
 // ⚠️ CACHE doit être incrémenté à chaque changement de PRECACHE (cf. CLAUDE.md, table
 // « Cache-bust actuel ») — sinon les navigateurs déjà visités gardent l'ancienne liste
 // indéfiniment (self.skipWaiting()/clients.claim() ne rechargent pas les onglets ouverts).
-const CACHE = 'hqc-v13';
+const CACHE = 'hqc-v14';
 const PRECACHE = [
   './style.css?v=35',
   './app.js?v=57',
@@ -45,7 +45,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
 
   // Requêtes externes (API GitHub, fonts…) — bypass SW
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(new URL(self.registration.scope).pathname)) return;
 
   // questions.js, questions-index.js, index.html, contexte.js — réseau en premier
   // (contenu qui change sans que l'URL change : données régénérées à chaque publication,
@@ -72,7 +72,7 @@ self.addEventListener('fetch', e => {
           if (r.ok) caches.open(CACHE).then(c => c.put(e.request, r.clone()));
           return r;
         })
-        .catch(() => caches.match(e.request).then(c => c || new Response('', { status: 503 })))
+        .catch(() => caches.open(CACHE).then(c=>c.match(e.request)).then(c => c || new Response('', { status: 503 })))
     );
     return;
   }
@@ -103,6 +103,6 @@ self.addEventListener('fetch', e => {
 
   // Tous les autres assets — cache en premier, réseau en secours
   e.respondWith(
-    caches.match(e.request).then(cached => cached || fetch(e.request).catch(() => cached))
+    caches.open(CACHE).then(c=>c.match(e.request)).then(cached => cached || fetch(e.request).catch(() => new Response('',{status:503})))
   );
 });

@@ -10,5 +10,14 @@ assert.deepEqual(calls.find(x=>x.p==='trees').b.tree.map(x=>x.path),['questions.
 assert.equal(calls.at(-1).b.force,false);
 calls=[];await assert.rejects(hqcCommitBank({...args,expectedSha:'stale'}),e=>e.status===409);assert.equal(calls.length,3);
 await assert.rejects(hqcCommitBank({...args,request:(url,o)=>o.method==='PATCH'?Promise.resolve(new Response(JSON.stringify({message:'not a fast forward'}),{status:422})):req(url,o)}),e=>e.status===409);
-assert.equal(readFileSync(new URL('../bank-commit.js',import.meta.url),'utf8'),readFileSync(new URL('../worker/bank-commit.mjs',import.meta.url),'utf8').replace('export async function','async function'));
+assert.equal(readFileSync(new URL('../bank-commit.js',import.meta.url),'utf8'),readFileSync(new URL('../worker/bank-commit.mjs',import.meta.url),'utf8').replaceAll('export async function','async function'));
 console.log('✓ Publication atomique : banque + index, conflit et refus du force-push.');
+
+import {hqcReadBankBlob} from '../worker/bank-commit.mjs';
+const data=await hqcReadBankBlob({},async(url)=>new Response(JSON.stringify(url.includes('/contents/')?{sha:'abc'}:{sha:'abc',encoding:'base64',content:btoa('bank')})));
+assert.deepEqual(data,{sha:'abc',content:'bank'});
+await assert.rejects(hqcReadBankBlob({},async(url)=>new Response(JSON.stringify(url.includes('/contents/')?{sha:'abc'}:{sha:'wrong',encoding:'base64',content:btoa('bank')}))));
+fixture['trees/tree0'].tree.push({path:'images',type:'tree',sha:'images0'});fixture['trees/images0']={tree:[{path:'old.jpg',sha:'img'}]};calls=[];
+await hqcCommitBank({...args,imageChanges:[{path:'images/old.jpg',expectedSha:'img',sha:null},{path:'images/new.jpg',expectedSha:null,sha:'img'}]});assert.equal(calls.find(x=>x.p==='trees').b.tree.length,4);
+await assert.rejects(hqcCommitBank({...args,imageChanges:[{path:'images/old.jpg',expectedSha:'stale',sha:null}]}),e=>e.status===409);
+console.log('✓ Lecture liée au blob et opérations atomiques sur les images.');
