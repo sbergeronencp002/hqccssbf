@@ -6,7 +6,8 @@ import { readFileSync, writeFileSync } from 'fs';
 const payload = JSON.parse(process.env.PAYLOAD);
 const { action, question, reglette, editingId } = payload;
 
-if (!question?.id) { console.error('question.id manquant'); process.exit(1); }
+if (!['upsert','delete'].includes(action)) { console.error('Action invalide'); process.exit(1); }
+if (typeof question?.id !== 'string' || !/^Q\d+$/.test(question.id)) { console.error('question.id manquant'); process.exit(1); }
 // Voir le commentaire équivalent dans worker/index.js : editingId et question.id ne devraient
 // jamais diverger (le champ id est verrouillé côté client dès qu'on édite) — un écart signale
 // un client obsolète qui remplacerait silencieusement la mauvaise question.
@@ -31,6 +32,7 @@ function validateQuestionPayload(q) {
   return null;
 }
 if (action !== 'delete') {
+  if (reglette != null && (typeof reglette !== 'object' || Array.isArray(reglette))) { console.error('Réglette invalide'); process.exit(1); }
   const payloadError = validateQuestionPayload(question);
   if (payloadError) { console.error('Payload invalide: ' + payloadError); process.exit(1); }
 }
@@ -110,4 +112,15 @@ out += QUESTIONS.map(q => serializeValue(q,0)).join(',\n');
 out += '\n]\n';
 
 writeFileSync('questions.js', out, 'utf-8');
+const _INDEX_FIELDS = ['id','niveau','oi','periode','points','soustag','aspects','enonce','updatedAt'];
+function generateIndexJs(questions) {
+  const slim = questions.map(q => {
+    const s = {};
+    _INDEX_FIELDS.forEach(k => { if(q[k] !== undefined) s[k] = q[k]; });
+    return s;
+  });
+  return 'const QUESTIONS = [\n' + slim.map(q => serializeValue(q,0)).join(',\n') + '\n]\n';
+}
+
+writeFileSync('questions-index.js', generateIndexJs(QUESTIONS), 'utf-8');
 console.log(`✓ ${action} ${question.id} appliqué — questions.js mis à jour`);

@@ -8,10 +8,10 @@
 // ⚠️ CACHE doit être incrémenté à chaque changement de PRECACHE (cf. CLAUDE.md, table
 // « Cache-bust actuel ») — sinon les navigateurs déjà visités gardent l'ancienne liste
 // indéfiniment (self.skipWaiting()/clients.claim() ne rechargent pas les onglets ouverts).
-const CACHE = 'hqc-v11';
+const CACHE = 'hqc-v12';
 const PRECACHE = [
   './style.css?v=35',
-  './app.js?v=55',
+  './app.js?v=56',
   './filters.js?v=1',
   './oi-config.js?v=1',
 ];
@@ -34,7 +34,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => /^hqc-v\d+$/.test(k) && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -57,6 +57,7 @@ self.addEventListener('fetch', e => {
   const isNetworkFirst = url.pathname.endsWith('/questions.js')
     || url.pathname.endsWith('/questions-index.js')
     || url.pathname.endsWith('/index.html')
+    || url.pathname.endsWith('/main.html')
     || url.pathname.endsWith('/') // navigation vers la racine du site (ex. /hqccssbf/) == index.html
     || url.pathname.endsWith('/contexte.js')
     || url.pathname.endsWith('/admin.html')
@@ -65,7 +66,7 @@ self.addEventListener('fetch', e => {
     || url.pathname.endsWith('/examen.html');
   if (isNetworkFirst) {
     e.respondWith(
-      fetch(e.request)
+      fetch(e.request, { cache: 'no-cache' })
         .then(r => {
           if (r.ok) caches.open(CACHE).then(c => c.put(e.request, r.clone()));
           return r;

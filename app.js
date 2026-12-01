@@ -88,7 +88,7 @@ async function ensureDataLoaded() {
     // d'échec (hors ligne, quota dépassé), repli silencieux sur le site statique.
     let src;
     try {
-      const r = await fetch('https://api.github.com/repos/sbergeronencp002/hqccssbf/contents/questions.js?ref=main&t=' + Date.now(), { cache: 'no-store' });
+      const r = await fetch('https://api.github.com/repos/sbergeronencp002/hqccssbf/contents/questions.js?ref=main&t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(12000) });
       if (!r.ok) throw new Error(String(r.status));
       const d = await r.json();
       if (d.content) {
@@ -96,14 +96,14 @@ async function ensureDataLoaded() {
         src = new TextDecoder('utf-8').decode(rawBytes);
       } else if (d.download_url) {
         const dlUrl = d.download_url + (d.download_url.includes('?') ? '&' : '?') + 't=' + Date.now();
-        const raw = await fetch(dlUrl, { cache: 'no-store' });
+        const raw = await fetch(dlUrl, { cache: 'no-store', signal: AbortSignal.timeout(12000) });
         if (!raw.ok) throw new Error('download_url ' + raw.status);
         src = await raw.text();
       } else {
         throw new Error("Réponse API inattendue");
       }
     } catch (e) {
-      const r2 = await fetch('questions.js?t=' + Date.now(), { cache: 'no-store' });
+      const r2 = await fetch('questions.js?t=' + Date.now(), { cache: 'no-store', signal: AbortSignal.timeout(12000) });
       if (!r2.ok) throw new Error('Impossible de charger les données complètes (' + r2.status + ')');
       src = await r2.text();
     }
@@ -1487,13 +1487,16 @@ async function resolveImages(neededKeys) {
     const entry = IMAGE_DB[key];
     if (!entry || _imgDocxCache[key]) return;
     try {
-      const resp = await fetch(entry.src);
+      const resp = await fetch(entry.src, { signal: AbortSignal.timeout(12000) });
+      if (!resp.ok) throw new Error('Image HTTP ' + resp.status);
       const blob = await resp.blob();
       const isJpeg = blob.type === 'image/jpeg' || key.match(/\.(jpg|jpeg)$/i);
       const dataUrl = await new Promise((res, rej) => {
         const img = new Image();
         const blobUrl = URL.createObjectURL(blob);
+        const timer = setTimeout(() => { img.onload = null; img.onerror = null; img.src = ''; URL.revokeObjectURL(blobUrl); rej(new Error('Décodage image trop long')); }, 12000);
         img.onload = () => {
+          clearTimeout(timer);
           URL.revokeObjectURL(blobUrl);
           const scale = Math.min(1, MAX_PX / Math.max(img.naturalWidth, img.naturalHeight));
           const w = Math.round(img.naturalWidth * scale);
@@ -1503,7 +1506,7 @@ async function resolveImages(neededKeys) {
           canvas.getContext('2d').drawImage(img, 0, 0, w, h);
           res({ url: canvas.toDataURL(isJpeg ? 'image/jpeg' : 'image/png', isJpeg ? JPEG_Q : undefined), w, h });
         };
-        img.onerror = () => { URL.revokeObjectURL(blobUrl); rej(); };
+        img.onerror = () => { clearTimeout(timer); URL.revokeObjectURL(blobUrl); rej(); };
         img.src = blobUrl;
       });
       _imgDocxCache[key] = { src: dataUrl.url, w: dataUrl.w, h: dataUrl.h };

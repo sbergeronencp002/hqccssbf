@@ -232,8 +232,15 @@ async function doBackupAndPrune(token, content) {
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 async function handlePublish(request, env, ctx) {
+  const MAX_BODY_BYTES = 100 * 1024;
+  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) return errResp('Payload trop volumineux', 413);
   let body;
-  try { body = await request.json(); } catch { return errResp('JSON invalide'); }
+  try {
+    const raw = await request.text();
+    if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) return errResp('Payload trop volumineux', 413);
+    body = JSON.parse(raw);
+  } catch { return errResp('JSON invalide'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return errResp('JSON invalide');
 
   const { secret, action, question, reglette, editingId } = body;
 
@@ -249,6 +256,7 @@ async function handlePublish(request, env, ctx) {
     return errResp(`editingId (${editingId}) ne correspond pas à question.id (${question.id}) — publication refusée`, 409);
   }
   if (action === 'upsert') {
+    if (reglette != null && (typeof reglette !== 'object' || Array.isArray(reglette))) return errResp('Réglette invalide');
     const payloadErr = validateQuestionPayload(question);
     if (payloadErr) return errResp(payloadErr);
   }
